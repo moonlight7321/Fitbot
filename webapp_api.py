@@ -175,6 +175,17 @@ def _adjusted_sets(slot, deload: bool, pain: set) -> int:
     return sets
 
 
+def _is_owner(request: web.Request, user_id: int) -> bool:
+    return bool(user_id) and int(user_id) in set(request.app.get("owner_ids") or [])
+
+
+async def _has_access(request: web.Request, user_id: int) -> bool:
+    """Подписка или владелец бота: админу мини-апп доступен целиком."""
+    if _is_owner(request, user_id):
+        return True
+    return await subs.has_access(user_id)
+
+
 async def api_overview(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
@@ -187,16 +198,18 @@ async def api_overview(request: web.Request) -> web.Response:
 
     profile = await profiles.get(user_id)
     status = await subs.get_status(user_id)
-    access = status.active
+    owner = _is_owner(request, user_id)
+    access = status.active or owner
     rows = await diary.items(user_id) if access else []
     diary_history = await diary.history(user_id, period) if access else []
 
     payload = {
         "access": access,
+        "owner": owner,
         "subscription": {
-            "kind": status.kind,
-            "active": status.active,
-            "days_left": status.days_left,
+            "kind": "owner" if owner else status.kind,
+            "active": access,
+            "days_left": 0 if owner else status.days_left,
             "trial_used": status.trial_used,
             "paid_until": status.paid_until.isoformat() if status.paid_until else None,
         },
@@ -378,7 +391,7 @@ async def api_overview(request: web.Request) -> web.Response:
 async def api_reminders(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -458,7 +471,7 @@ def _weight_cap(exercise) -> float:
 async def api_workout_custom(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -602,7 +615,7 @@ async def api_health(request: web.Request) -> web.Response:
 async def api_mealplan(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     try:
@@ -625,7 +638,7 @@ async def api_mealplan(request: web.Request) -> web.Response:
 async def api_mealplan_add(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -659,7 +672,7 @@ async def api_mealplan_add(request: web.Request) -> web.Response:
 async def api_weight(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -861,7 +874,7 @@ async def _progress_payload(user_id: int, period: int = 30) -> dict:
 async def api_progress(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
     return web.json_response(await _progress_payload(user_id))
 
@@ -869,7 +882,7 @@ async def api_progress(request: web.Request) -> web.Response:
 async def api_skip(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -895,7 +908,7 @@ async def api_skip(request: web.Request) -> web.Response:
 async def api_feel(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -923,7 +936,7 @@ async def api_workout_complete(request: web.Request) -> web.Response:
     """Полное выполнение дня без ввода подходов."""
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -998,7 +1011,7 @@ async def api_workout_complete(request: web.Request) -> web.Response:
 async def api_workout_add(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -1072,7 +1085,7 @@ async def api_workout_add(request: web.Request) -> web.Response:
 async def api_check(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
 
     data = await request.json()
@@ -1121,7 +1134,7 @@ async def api_check(request: web.Request) -> web.Response:
 
 async def api_exercises(request: web.Request) -> web.Response:
     user_id = _user_id(request)
-    access = bool(user_id) and await subs.has_access(user_id)
+    access = bool(user_id) and await _has_access(request, user_id)
     groups = []
     for group in exercises.groups():
         items = exercises.by_group(group)
@@ -1159,7 +1172,7 @@ async def api_exercise(request: web.Request) -> web.Response:
 async def api_diary_add(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
     data = await request.json()
     text = str(data.get("text", "")).strip()
@@ -1203,7 +1216,7 @@ async def api_diary_add(request: web.Request) -> web.Response:
 async def api_diary_clear(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
-    if not await subs.has_access(user_id):
+    if not await _has_access(request, user_id):
         return web.json_response({"error": "subscription required"}, status=403)
     await diary.clear(user_id)
     return web.json_response({"ok": True})

@@ -89,7 +89,8 @@ function esc(value) {
 function setStatus(sub) {
   const el = document.getElementById("status");
   if (!sub) { el.textContent = "—"; el.className = "badge"; return; }
-  if (sub.kind === "paid") { el.textContent = sub.days_left + " дн."; el.className = "badge ok"; }
+  if (sub.kind === "owner") { el.textContent = "админ"; el.className = "badge ok"; }
+  else if (sub.kind === "paid") { el.textContent = sub.days_left + " дн."; el.className = "badge ok"; }
   else if (sub.kind === "trial") { el.textContent = "триал " + sub.days_left + " дн."; el.className = "badge ok"; }
   else if (sub.kind === "expired") { el.textContent = "истёк"; el.className = "badge warn"; }
   else { el.textContent = "без подписки"; el.className = "badge"; }
@@ -201,6 +202,10 @@ function profileFormCard(data, opts) {
 
 function paywallCard(title, data) {
   const sub = (data && data.subscription) || {};
+  if (sub.kind === 'owner') {
+    return '<div class="card"><h2>' + title + '</h2>'
+      + '<p class="muted">Доступ администратора: все разделы открыты без подписки.</p></div>';
+  }
   const trial = (sub.trial_used || sub.kind !== 'none')
     ? ''
     : '<button class="primary" id="trial-btn" style="margin-top:8px">Попробовать 7 дней бесплатно</button>';
