@@ -661,7 +661,18 @@ async def refresh_topics() -> int:
         fresh = discovery.parse_topics(
             raw, list(topics.CATEGORY_HINTS), existing, 10
         )
-        fresh = await discovery.semantic_filter(fresh, existing)
+        try:
+            fresh = await discovery.semantic_filter(fresh, existing)
+        except discovery.SemanticUnavailable as exc:
+            logger.warning("Эмбеддинги недоступны (%s), проверяю темы через DeepSeek", exc)
+            try:
+                dropped = await ctx.ai.duplicate_topic_indexes(
+                    [item["topic"] for item in fresh], existing
+                )
+                fresh = [item for index, item in enumerate(fresh) if index not in set(dropped)]
+                logger.info("DeepSeek отсеял смысловых дублей: %s", len(dropped))
+            except Exception as ai_exc:  # noqa: BLE001
+                logger.warning("Проверка тем через DeepSeek не удалась: %s", ai_exc)
         if not fresh:
             ctx.last_new_topics = []
             logger.warning("Новые темы не найдены — оставляю текущий банк")

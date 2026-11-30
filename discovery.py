@@ -25,6 +25,10 @@ except ImportError:  # без SDK семантическая проверка п
 
 logger = logging.getLogger(__name__)
 
+
+class SemanticUnavailable(RuntimeError):
+    """Эмбеддинги недоступны: вызывающий код может проверить темы иначе."""
+
 USER_AGENT = "Mozilla/5.0 (compatible; SportBodyLogicBot/1.0)"
 TIMEOUT = 12
 PUBMED = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -228,8 +232,7 @@ async def semantic_filter(topics: List[Dict[str, str]], existing: Sequence[str])
     try:
         vectors = await _embed(known + candidates)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Семантическая проверка тем недоступна: %s", exc)
-        return topics
+        raise SemanticUnavailable(str(exc)) from exc
 
     known_vectors = vectors[:len(known)]
     accepted: List[Dict[str, str]] = []

@@ -5,6 +5,7 @@ DeepSeek не генерирует изображения, поэтому мод
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -273,6 +274,44 @@ class DeepSeekClient:
             {"role": "user", "content": "\n".join(lines)},
         ]
         return await self._chat(messages, temperature=0.9, max_tokens=1400)
+
+    async def duplicate_topic_indexes(
+        self, topics: Sequence[str], existing: Sequence[str]
+    ) -> List[int]:
+        """Номера новых тем, которые по смыслу повторяют старые или друг друга."""
+        if not topics:
+            return []
+        numbered = "\n".join(f"{index}. {topic}" for index, topic in enumerate(topics))
+        known = "\n".join(f"- {topic}" for topic in list(existing)[:120])
+        messages = [
+            {"role": "system", "content": (
+                "Ты проверяешь темы постов на смысловые повторы. "
+                "Две темы — дубли, если рассказывают об одном и том же разными словами. "
+                "Отвечай строго JSON без пояснений."
+            )},
+            {"role": "user", "content": (
+                f"Новые темы:\n{numbered}\n\n"
+                f"Уже выходили:\n{known}\n\n"
+                'Верни {"duplicates": [номера новых тем-дублей]} или {"duplicates": []}.'
+            )},
+        ]
+        raw = await self._chat(messages, temperature=0.1, max_tokens=300)
+        start, end = raw.find("{"), raw.rfind("}")
+        if start < 0 or end <= start:
+            return []
+        try:
+            data = json.loads(raw[start:end + 1])
+        except ValueError:
+            return []
+        result = []
+        for value in data.get("duplicates", []):
+            try:
+                index = int(value)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= index < len(topics):
+                result.append(index)
+        return sorted(set(result))
 
     async def review_post(self, post_text: str) -> ReviewResult:
         """Второй запрос: независимая проверка поста перед публикацией."""
