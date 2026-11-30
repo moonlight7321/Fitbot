@@ -179,6 +179,7 @@ class _Context:
     ai: DeepSeekClient
     rotation: TopicRotation
     topics_bank: list
+    last_new_topics: list
     state_path: str
 
 
@@ -661,9 +662,11 @@ async def refresh_topics() -> int:
             raw, list(topics.CATEGORY_HINTS), existing, 10
         )
         if not fresh:
+            ctx.last_new_topics = []
             logger.warning("Новые темы не найдены — оставляю текущий банк")
             return 0
 
+        ctx.last_new_topics = list(fresh)
         ctx.topics_bank = list(ctx.topics_bank) + fresh
         discovery.save_bank(discovery.bank_path(os.getenv("DB_PATH", "fitbot.db")), ctx.topics_bank)
         ctx.rotation = _build_rotation(ctx.state_path, ctx.topics_bank)
@@ -952,6 +955,35 @@ async def cmd_topic(message: Message, command: CommandObject) -> None:
         topic = topic[:300]
     hint = f"Формат поста: {topics.random_format()}."
     await _generate_and_send(message, topic, hint)
+
+
+@router.message(Command("newtopics"))
+async def cmd_newtopics(message: Message) -> None:
+    """Ручное пополнение банка тем из интернета."""
+    status = await message.answer("🔎 Ищу свежие темы в PubMed и Google News…")
+    try:
+        added = await refresh_topics()
+    except AIError as exc:
+        logger.warning("Обновление тем не удалось: %s", exc)
+        await _safe_edit(status, f"😔 Не получилось: {html.escape(str(exc))}")
+        return
+    except Exception:  # noqa: BLE001
+        logger.exception("Неожиданная ошибка обновления тем")
+        await _safe_edit(status, "😔 Внутренняя ошибка, детали в логах.")
+        return
+
+    if not added:
+        await _safe_edit(status, "Новых тем не нашлось — попробуйте позже.")
+        return
+
+    listed = "\n".join(
+        f"• {html.escape(item['topic'])}" for item in ctx.last_new_topics[:10]
+    )
+    await _safe_edit(
+        status,
+        f"✅ Добавлено тем: {added}\n\n{listed}\n\n"
+        "Они выйдут вне очереди — в ближайшие подходящие дни.",
+    )
 
 
 async def _generate_and_send(message: Message, topic: str, hint: str = "", category: str = "",
@@ -2266,6 +2298,7 @@ async def _set_commands(bot: Bot) -> None:
         BotCommand(command="post", description="Пост на очередную тему"),
         BotCommand(command="topic", description="Пост на заданную тему"),
         BotCommand(command="backup", description="Бэкап базы"),
+        BotCommand(command="newtopics", description="Найти новые темы в интернете"),
     ]
     try:
         await bot.set_my_commands(public)
