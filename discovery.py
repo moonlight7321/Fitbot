@@ -25,6 +25,22 @@ TIMEOUT = 12
 PUBMED = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 NEWS = "https://news.google.com/rss/search"
 
+# Запасные RSS-источники. Каждый независим: если Google News недоступен,
+# бот всё равно получит заголовки из науки и спортивных медиа.
+RSS_FEEDS = [
+    ("ScienceDaily Fitness", "https://www.sciencedaily.com/rss/health_medicine/fitness.xml", "en"),
+    ("ScienceDaily Nutrition", "https://www.sciencedaily.com/rss/health_medicine/nutrition.xml", "en"),
+    ("MedicalXpress", "https://medicalxpress.com/rss-feed/", "en"),
+    ("N+1 Наука", "https://nplus1.ru/rss", "ru"),
+    ("Championat", "https://www.championat.com/rss/news/", "ru"),
+    ("Lenta.ru", "https://lenta.ru/rss/news", "ru"),
+]
+
+RU_KEYS = ("трениров", "фитнес", "спорт", "мышц", "питани", "белок", "сон",
+           "восстановлен", "упражнен", "активн", "здоров", "калор", "похуден", "осанк")
+EN_KEYS = ("exercise", "fitness", "training", "muscle", "nutrition", "diet",
+           "protein", "sleep", "recovery", "activity", "health", "strength")
+
 # Слова, которые не помогают отличить одну тему от другой
 _STOP = {
     "как", "что", "почему", "когда", "зачем", "для", "или", "это", "все",
@@ -72,18 +88,45 @@ def _pubmed_sync() -> List[str]:
         return []
 
 
+def _rss_titles(url: str) -> List[str]:
+    root = ET.fromstring(_get(url))
+    titles = []
+    for node in root.iter():
+        if node.tag.split("}")[-1] not in ("item", "entry"):
+            continue
+        title = ""
+        for child in node:
+            if child.tag.split("}")[-1] == "title":
+                title = "".join(child.itertext()).strip()
+                break
+        if title:
+            titles.append(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", title)).strip())
+    return titles
+
+
+def _relevant(titles: List[str], lang: str) -> List[str]:
+    keys = RU_KEYS if lang == "ru" else EN_KEYS
+    return [title for title in titles if any(key in title.lower() for key in keys)]
+
+
 def _news_sync(query: str) -> List[str]:
     try:
         url = f"{NEWS}?q={urllib.parse.quote(query)}&hl=ru&gl=RU&ceid=RU:ru"
-        root = ET.fromstring(_get(url))
-        titles = []
-        for item in root.iter("item"):
-            title = (item.findtext("title") or "").strip()
-            if title:
-                titles.append(re.sub(r"\s+-\s+[^-]{2,40}$", "", title))
-        return titles
+        titles = _rss_titles(url)
+        return [re.sub(r"\s+-\s+[^-]{2,40}$", "", title) for title in titles]
     except Exception as exc:  # noqa: BLE001
         logger.warning("Google News недоступен (%s): %s", query, exc)
+        return []
+
+
+def _feed_sync(name: str, url: str, lang: str) -> List[str]:
+    try:
+        titles = _rss_titles(url)
+        filtered = _relevant(titles, lang)
+        logger.info("Источник %s: заголовков %s", name, len(filtered))
+        return filtered[:8]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Источник %s недоступен: %s", name, exc)
         return []
 
 
@@ -94,6 +137,8 @@ async def fetch_headlines(limit: int = 30) -> List[str]:
         asyncio.to_thread(_news_sync, "фитнес исследования"),
         asyncio.to_thread(_news_sync, "спорт питание наука"),
     ]
+    tasks += [asyncio.to_thread(_feed_sync, name, url, lang)
+              for name, url, lang in RSS_FEEDS]
     results = await asyncio.gather(*tasks, return_exceptions=True)
     lists = [list(result) for result in results if not isinstance(result, BaseException)]
     headlines: List[str] = []
