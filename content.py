@@ -180,6 +180,7 @@ class Rotation:
         self._recent_topics: list = []
         self._recent_formats: list = []
         self._topic_counts: Dict[str, int] = {}
+        self._fresh: set = set()
         self._state_path = state_path
         self._load()
 
@@ -203,6 +204,7 @@ class Rotation:
                 str(key): int(value)
                 for key, value in (data.get("topic_counts") or {}).items()
             }
+            self._fresh = {str(item) for item in (data.get("fresh") or [])}
         except (OSError, ValueError, TypeError):
             # нет файла или он битый — начинаем с чистого состояния
             pass
@@ -223,6 +225,7 @@ class Rotation:
                     "recent_topics": self._recent_topics,
                     "recent_formats": self._recent_formats,
                     "topic_counts": self._topic_counts,
+                    "fresh": sorted(self._fresh),
                 }, ensure_ascii=False),
                 encoding="utf-8",
             )
@@ -233,6 +236,13 @@ class Rotation:
         bucket.append(value)
         while len(bucket) > window:
             bucket.pop(0)
+
+    def mark_fresh(self, topics_list) -> None:
+        """Помечает темы как новые: они выйдут раньше остальных."""
+        for item in topics_list:
+            if self._topic_counts.get(item, 0) == 0:
+                self._fresh.add(item)
+        self._save()
 
     def next_topic(self) -> Dict[str, str]:
         # направление: берём следующее по кругу, пропуская те, что были в окне
@@ -245,6 +255,27 @@ class Rotation:
                 break
 
         topics_list = self._by_category[category]
+        # Свежие темы из интернета идут вне очереди
+        fresh = [item for item in topics_list
+                 if item in self._fresh and item not in self._recent_topics]
+        if fresh:
+            topic = fresh[0]
+            self._fresh.discard(topic)
+            format_index = self._format_index
+            self._format_index += 1
+            fmt = FORMATS[format_index % len(FORMATS)]
+            repeat_count = self._topic_counts.get(topic, 0)
+            angle = ANGLES[repeat_count % len(ANGLES)]
+            self._topic_counts[topic] = repeat_count + 1
+            self._remember(self._recent_categories, category, WINDOW_CATEGORIES)
+            self._remember(self._recent_topics, topic, WINDOW_TOPICS)
+            self._remember(self._recent_formats, fmt, WINDOW_FORMATS)
+            self._save()
+            return {
+                "topic": topic, "category": category, "format": fmt,
+                "angle": angle, "repeat": repeat_count,
+            }
+
         topic = topics_list[self._topic_index[category] % len(topics_list)]
         for _ in range(len(topics_list)):
             candidate = topics_list[self._topic_index[category] % len(topics_list)]

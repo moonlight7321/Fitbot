@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 from openai import (
     APIConnectionError,
@@ -240,6 +240,39 @@ class DeepSeekClient:
             {"role": "user", "content": user_text},
         ]
         return await self._chat(messages, temperature=0.8, max_tokens=1500)
+
+    async def propose_topics(
+        self,
+        headlines: Sequence[str],
+        existing: Sequence[str],
+        categories: Sequence[str],
+        count: int = 10,
+    ) -> str:
+        """Новые темы канала на основе свежих заголовков и уже вышедших тем."""
+        system = (
+            "Ты редактор Telegram-канала о тренировках, питании и теле. "
+            "Придумываешь темы постов, которые ещё не выходили. "
+            "Без диагнозов, лечения, обещаний результата и жёстких диет. "
+            "Темы — на русском, 5–12 слов, конкретные и разные по смыслу."
+        )
+        lines = [
+            "Категории (выбери одну для каждой темы): " + ", ".join(categories) + ".",
+            "",
+            "Свежие заголовки из интернета (можно взять идею, но не копируй дословно):",
+        ]
+        lines += [f"- {title}" for title in list(headlines)[:20]] or ["- (заголовков нет, придумай сам)"]
+        lines += ["", "Эти темы уже есть — их повторять нельзя:"]
+        lines += [f"- {topic}" for topic in list(existing)[:120]]
+        lines += [
+            "",
+            f"Придумай {count} новых тем. Верни строго JSON-массив без пояснений:",
+            '[{"topic": "…", "category": "…"}]',
+        ]
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": "\n".join(lines)},
+        ]
+        return await self._chat(messages, temperature=0.9, max_tokens=1400)
 
     async def review_post(self, post_text: str) -> ReviewResult:
         """Второй запрос: независимая проверка поста перед публикацией."""

@@ -54,11 +54,14 @@ from aiogram.types import (
 from ai_client import AIError, DeepSeekClient, check_length, clean_post, parse_sections
 from config import Settings, load_settings
 from image_gen import fetch_image, log_build_info
+from apscheduler.triggers.cron import CronTrigger
+
 from scheduler import create_scheduler, describe_schedule
 import backup
 import calories
 import diary
 import content as topics
+import discovery
 import coupons
 import exercises
 import orders
@@ -175,6 +178,8 @@ class _Context:
     settings: Settings
     ai: DeepSeekClient
     rotation: TopicRotation
+    topics_bank: list
+    state_path: str
 
 
 ctx = _Context()
@@ -634,6 +639,52 @@ async def send_content(
         await bot.send_message(chat_id, caption)
 
     await bot.send_message(chat_id, format_review(content), reply_markup=markup)
+
+def _build_rotation(state_path: str, bank: list) -> TopicRotation:
+    return topics.Rotation(topics=topics.TOPICS + list(bank), state_path=state_path)
+
+
+_refresh_lock = asyncio.Lock()
+
+
+async def refresh_topics() -> int:
+    """Свежие заголовки из интернета → новые темы → банк и ротация."""
+    async with _refresh_lock:
+        existing = [item["topic"] for item in topics.TOPICS]
+        existing += [item["topic"] for item in ctx.topics_bank]
+        headlines = await discovery.fetch_headlines()
+        logger.info("Поиск тем: заголовков из интернета %s", len(headlines))
+        raw = await ctx.ai.propose_topics(
+            headlines, existing, list(topics.CATEGORY_HINTS), 10
+        )
+        fresh = discovery.parse_topics(
+            raw, list(topics.CATEGORY_HINTS), existing, 10
+        )
+        if not fresh:
+            logger.warning("Новые темы не найдены — оставляю текущий банк")
+            return 0
+
+        ctx.topics_bank = list(ctx.topics_bank) + fresh
+        discovery.save_bank(discovery.bank_path(os.getenv("DB_PATH", "fitbot.db")), ctx.topics_bank)
+        ctx.rotation = _build_rotation(ctx.state_path, ctx.topics_bank)
+        ctx.rotation.mark_fresh([item["topic"] for item in fresh])
+        logger.info(
+            "Добавлено тем: %s. %s",
+            len(fresh),
+            "; ".join(item["topic"] for item in fresh),
+        )
+        return len(fresh)
+
+
+async def _topics_warmup() -> None:
+    await asyncio.sleep(20)
+    if len(ctx.topics_bank) >= 20:
+        return
+    try:
+        await refresh_topics()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Не удалось пополнить банк тем: %s", exc)
+
 
 def _image_bytes(raw):
     """Приводит картинку к байтам: если пришла строка — декодирует."""
@@ -2281,7 +2332,15 @@ async def main() -> None:
         os.path.dirname(os.path.abspath(os.getenv("DB_PATH", "fitbot.db"))),
         "content_state.json",
     )
-    ctx.rotation = topics.Rotation(state_path=state_path)
+    bank_file = discovery.bank_path(os.getenv("DB_PATH", "fitbot.db"))
+    ctx.topics_bank = discovery.load_bank(bank_file)
+    ctx.state_path = state_path
+    ctx.rotation = _build_rotation(state_path, ctx.topics_bank)
+    ctx.rotation.mark_fresh([item["topic"] for item in ctx.topics_bank])
+    logger.info(
+        "Тем в ротации: %s (встроенных %s, из интернета %s)",
+        len(topics.TOPICS) + len(ctx.topics_bank), len(topics.TOPICS), len(ctx.topics_bank),
+    )
 
     await _set_commands(bot)
 
@@ -2344,6 +2403,22 @@ async def main() -> None:
                 await autopost(bot)
 
             scheduler = create_scheduler(settings, scheduled_job)
+
+            async def topics_job() -> None:
+                try:
+                    await refresh_topics()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Не удалось обновить темы: %s", exc)
+
+            scheduler.add_job(
+                topics_job,
+                trigger=CronTrigger(day_of_week="mon", hour=10, minute=30,
+                                    timezone=settings.timezone),
+                id="topics-refresh",
+                replace_existing=True,
+                coalesce=True,
+                max_instances=1,
+            )
             scheduler.start()
             logger.info("Автопостинг включён: %s", describe_schedule(settings))
             for job in scheduler.get_jobs():
@@ -2351,6 +2426,7 @@ async def main() -> None:
         else:
             logger.warning("AUTOPOST_ENABLED=true, но CHANNEL_ID не задан — автопостинг выключен")
 
+    topics_task = asyncio.create_task(_topics_warmup()) if settings.autopost_enabled else None
     backup_task = asyncio.create_task(_daily_backup(bot))
     reminder_task = asyncio.create_task(_reminder_loop(bot))
     workout_task = asyncio.create_task(_workout_loop(bot))
@@ -2369,6 +2445,8 @@ async def main() -> None:
             allowed_updates=dispatcher.resolve_used_update_types(),
         )
     finally:
+        if topics_task is not None:
+            topics_task.cancel()
         backup_task.cancel()
         reminder_task.cancel()
         workout_task.cancel()
