@@ -18,6 +18,11 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Sequence
 
+try:
+    from gigachat import GigaChat
+except ImportError:  # без SDK семантическая проверка просто отключится
+    GigaChat = None
+
 logger = logging.getLogger(__name__)
 
 USER_AGENT = "Mozilla/5.0 (compatible; SportBodyLogicBot/1.0)"
@@ -38,6 +43,13 @@ RSS_FEEDS = [
 
 RU_KEYS = ("трениров", "фитнес", "спорт", "мышц", "питани", "белок", "сон",
            "восстановлен", "упражнен", "активн", "здоров", "калор", "похуден", "осанк")
+
+AUTH_KEY = os.getenv("GIGACHAT_AUTH_KEY", "")
+SCOPE = os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS")
+EMBEDDINGS_MODEL = os.getenv("GIGACHAT_EMBEDDINGS_MODEL", "Embeddings")
+# Порог косинусной близости: выше — считаем ту же тему, переформулированную
+SEMANTIC_THRESHOLD = float(os.getenv("SEMANTIC_DUPLICATE_THRESHOLD", "0.88"))
+_EMBEDDED: Dict[str, List[float]] = {}
 EN_KEYS = ("exercise", "fitness", "training", "muscle", "nutrition", "diet",
            "protein", "sleep", "recovery", "activity", "health", "strength")
 
@@ -171,6 +183,65 @@ def similar(a: str, b: str, threshold: float = 0.45) -> bool:
     if not first or not second:
         return a.strip().lower() == b.strip().lower()
     return len(first & second) / len(first | second) >= threshold
+
+
+def _embed_sync(texts: List[str]) -> List[List[float]]:
+    if GigaChat is None or not AUTH_KEY:
+        raise RuntimeError("GigaChat embeddings недоступны")
+    vectors: List[List[float]] = []
+    with GigaChat(
+        credentials=AUTH_KEY,
+        model=os.getenv("GIGACHAT_MODEL", "GigaChat-3-Ultra"),
+        scope=SCOPE,
+        timeout=60,
+        max_retries=1,
+        verify_ssl_certs=False,
+    ) as gc:
+        for start in range(0, len(texts), 32):
+            chunk = texts[start:start + 32]
+            response = gc.embeddings(chunk, model=EMBEDDINGS_MODEL)
+            vectors.extend(list(item.embedding) for item in response.data)
+    return vectors
+
+
+async def _embed(texts: List[str]) -> List[List[float]]:
+    missing = [text for text in dict.fromkeys(texts) if text not in _EMBEDDED]
+    if missing:
+        vectors = await asyncio.to_thread(_embed_sync, missing)
+        for text, vector in zip(missing, vectors):
+            _EMBEDDED[text] = vector
+    return [_EMBEDDED[text] for text in texts]
+
+
+def _cosine(first: Sequence[float], second: Sequence[float]) -> float:
+    dot = sum(a * b for a, b in zip(first, second))
+    norm = (sum(a * a for a in first) ** 0.5) * (sum(b * b for b in second) ** 0.5)
+    return dot / norm if norm else 0.0
+
+
+async def semantic_filter(topics: List[Dict[str, str]], existing: Sequence[str]) -> List[Dict[str, str]]:
+    """Отбрасывает темы, которые совпадают с уже известными по смыслу."""
+    if not topics:
+        return topics
+    candidates = [item["topic"] for item in topics]
+    known = list(dict.fromkeys(existing))
+    try:
+        vectors = await _embed(known + candidates)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Семантическая проверка тем недоступна: %s", exc)
+        return topics
+
+    known_vectors = vectors[:len(known)]
+    accepted: List[Dict[str, str]] = []
+    accepted_vectors: List[List[float]] = []
+    for item, vector in zip(topics, vectors[len(known):]):
+        closest = max((_cosine(vector, other) for other in known_vectors + accepted_vectors), default=0.0)
+        if closest >= SEMANTIC_THRESHOLD:
+            logger.info("Тема близка к уже известной (%.2f): %s", closest, item["topic"])
+            continue
+        accepted.append(item)
+        accepted_vectors.append(vector)
+    return accepted
 
 
 def load_bank(path: str) -> List[Dict[str, str]]:

@@ -661,6 +661,7 @@ async def refresh_topics() -> int:
         fresh = discovery.parse_topics(
             raw, list(topics.CATEGORY_HINTS), existing, 10
         )
+        fresh = await discovery.semantic_filter(fresh, existing)
         if not fresh:
             ctx.last_new_topics = []
             logger.warning("Новые темы не найдены — оставляю текущий банк")
