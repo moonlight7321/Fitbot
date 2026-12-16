@@ -318,7 +318,7 @@ async def check_image_semantics(data: bytes, topic: str = "") -> Tuple[bool, str
 
 
 def _extract_file_id(text: str) -> str:
-    match = re.search(r'<img src="([^"]+)"', text or "")
+    match = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', text or "")
     if not match:
         raise RuntimeError("GigaChat не вернул картинку в ответе")
     return match.group(1)
@@ -333,14 +333,34 @@ def _generate_sync(prompt: str) -> bytes:
         max_retries=RETRIES,
         verify_ssl_certs=False,  # у GigaChat собственный УЦ, без этого SSL падает
     ) as gc:
-        response = gc.chat(
-            {
-                "model": MODEL,
-                "messages": [{"role": "user", "content": f"Нарисуй: {prompt}"}],
-                "function_call": "auto",
-            }
-        )
-        file_id = _extract_file_id(response.choices[0].message.content)
+        content = ""
+        file_id = ""
+        # Сначала принудительно вызываем встроенную функцию text2image.
+        # Иногда модель отвечает текстом вместо картинки — тогда пробуем auto.
+        for function_call in ({"name": "text2image"}, "auto"):
+            try:
+                response = gc.chat(
+                    {
+                        "model": MODEL,
+                        "messages": [{"role": "user", "content": f"Нарисуй: {prompt}"}],
+                        "function_call": function_call,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Вызов text2image (%s) не удался: %s", function_call, exc)
+                continue
+            content = response.choices[0].message.content or ""
+            try:
+                file_id = _extract_file_id(content)
+                break
+            except RuntimeError:
+                logger.warning(
+                    "GigaChat ответил без картинки (%s): %s",
+                    function_call,
+                    " ".join(content.split())[:200],
+                )
+        if not file_id:
+            raise RuntimeError("GigaChat не вернул картинку в ответе")
         image = gc.get_image(file_id)
         raw = image.content
         if isinstance(raw, str):
