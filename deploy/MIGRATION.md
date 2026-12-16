@@ -157,6 +157,21 @@ sudo systemctl status fitbot
 sudo certbot --nginx -d bot.example.com
 \`\`\`
 
+### Telegram API на российском VPS
+
+С этого сервера DNS-адрес `api.telegram.org` может не отвечать (таймаут),
+хотя другие сайты открываются. В `docker-compose.yml` уже прописан
+`extra_hosts` с проверенным IP `149.154.167.220`; он задаётся переменной
+`TELEGRAM_IP` в `.env`. Если Bot API перестанет отвечать, проверьте:
+
+```bash
+curl -sS --resolve api.telegram.org:443:149.154.167.220 \
+  https://api.telegram.org/bot123/getMe
+```
+
+Ответ `404` или `401` означает, что Telegram доступен. Если таймаут —
+найдите другой рабочий IP Bot API или используйте прокси/зарубежный VPS.
+
 ## 4. Запуск через Docker
 
 \`\`\`bash

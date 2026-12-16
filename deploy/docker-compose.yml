@@ -15,6 +15,10 @@ services:
       TZ: Europe/Moscow
     volumes:
       - ../data:/data
+    # На российских VPS api.telegram.org по DNS может не отвечать;
+    # этот IP проверен с сервера. Если перестанет работать — поменяйте TELEGRAM_IP.
+    extra_hosts:
+      - "api.telegram.org:${TELEGRAM_IP:-149.154.167.220}"
     ports:
       - "127.0.0.1:3000:3000"
     logging:
