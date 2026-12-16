@@ -19,6 +19,10 @@ fi
 
 mkdir -p "$DEST" 2>/dev/null || true
 rsync -av --delete "$SRC/" "$DEST/"
-# На цели старше 30 дней удаляются; локальная ротация — в самом боте
-find "$DEST" -maxdepth 1 -type f -name '*.db' -mtime +30 -delete 2>/dev/null || true
+# Если цель локальная — чистим файлы старше 30 дней.
+# Для remote-цели (user@host:/path) ротацию делает принимающая сторона.
+case "$DEST" in
+    *:*) ;;
+    *) find "$DEST" -maxdepth 1 -type f -name '*.db' -mtime +30 -delete 2>/dev/null || true ;;
+esac
 echo "Бэкапы скопированы: $SRC -> $DEST"

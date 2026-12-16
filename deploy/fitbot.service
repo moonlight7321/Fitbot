@@ -11,6 +11,8 @@ Group=fitbot
 WorkingDirectory=/opt/fitbot
 EnvironmentFile=/opt/fitbot/.env
 Environment=PYTHONUNBUFFERED=1
+Environment=DB_PATH=/opt/fitbot/data/fitbot.db
+Environment=BACKUP_DIR=/opt/fitbot/data/backups
 ExecStart=/opt/fitbot/.venv/bin/python bot.py
 Restart=always
 RestartSec=5
@@ -20,7 +22,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=/opt/fitbot/data /opt/fitbot/backups
+ReadWritePaths=/opt/fitbot/data
 LimitNOFILE=65536
 
 [Install]
