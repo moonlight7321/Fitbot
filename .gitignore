@@ -3,6 +3,7 @@ drafts.json
 post_history.json
 content_state.json
 topics_bank.json
+data/
 fitbot.db
 fitbot.db-journal
 fitbot.db-wal

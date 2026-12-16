@@ -1,0 +1,27 @@
+[Unit]
+Description=Fitbot Telegram bot and mini app
+Documentation=https://github.com/moonlight7321/Fitbot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fitbot
+Group=fitbot
+WorkingDirectory=/opt/fitbot
+EnvironmentFile=/opt/fitbot/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/fitbot/.venv/bin/python bot.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGINT
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/fitbot/data /opt/fitbot/backups
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

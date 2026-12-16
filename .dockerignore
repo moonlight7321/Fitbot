@@ -1,0 +1,15 @@
+.git
+.env
+data/
+backups/
+fitbot.db
+fitbot.db-*
+drafts.json
+post_history.json
+content_state.json
+topics_bank.json
+__pycache__/
+*.pyc
+.venv/
+venv/
+e2e/

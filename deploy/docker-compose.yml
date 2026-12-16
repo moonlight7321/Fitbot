@@ -1,0 +1,49 @@
+services:
+  bot:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: fitbot:latest
+    container_name: fitbot
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      DB_PATH: /data/fitbot.db
+      BACKUP_DIR: /data/backups
+      WEBAPP_PORT: 3000
+      TZ: Europe/Moscow
+    volumes:
+      - ../data:/data
+    ports:
+      - "127.0.0.1:3000:3000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: fitbot-caddy
+    restart: unless-stopped
+    depends_on:
+      - bot
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:
