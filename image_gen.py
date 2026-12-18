@@ -69,10 +69,9 @@ CATEGORY_SCENES = {
         "в кресле у окна с блокнотом",
     ],
     "питание": [
-        "на кухне с тарелкой и овощами на столе",
-        "на рынке у прилавка с зеленью",
-        "за обеденным столом с простой едой",
-        "у холодильника с продуктами в руках",
+        "на светлой кухонной столешнице тарелка с крупой и овощами",
+        "на деревянном столе миска с зеленью и оливковым маслом",
+        "на обеденном столе готовая еда и стакан воды",
     ],
     "мифы": [
         "дома с ноутбуком и блокнотом на диване",
@@ -102,17 +101,21 @@ DETAILS: List[str] = [
     "солнечные блики на стене",
 ]
 
+# Для людей — только средние/общие планы: крупные кисти и лица модель
+# рисует с искажениями. Для еды — предметные ракурсы без человека.
 ANGLES: List[str] = [
-    "крупный план, акцент на движении",
     "средний план, всё тело в кадре",
     "вид сбоку, профиль, динамичная поза",
     "ракурс чуть снизу, подчёркнутая устойчивость",
-    "вид сверху, геометрия пространства",
-    "кадр через плечо, взгляд в зеркало",
-    "фрагмент: кисти рук и гриф, детали хвата",
+    "вид со спины, человек в движении",
     "съёмка с уровня пола, передний план размыт",
     "широкий кадр с пространством вокруг",
-    "портрет по пояс, спокойный взгляд в камеру",
+]
+FOOD_ANGLES: List[str] = [
+    "вид сверху",
+    "кадр под 45 градусов",
+    "крупный план еды",
+    "съёмка с уровня стола",
 ]
 
 LIGHTS: List[str] = [
@@ -140,6 +143,12 @@ FORMATS: List[str] = [
     "кадр из документального фильма о спорте",
     "репортажная съёмка, лёгкое зерно",
     "мягкий плёночный оттенок, 85 мм",
+]
+FORMATS_FOOD: List[str] = [
+    "реалистичное фуд-фото, 50 мм",
+    "журнальная съёмка еды, естественные текстуры",
+    "реалистичное фото, мягкий дневной свет",
+    "фуд-фото, малая глубина резкости",
 ]
 
 NO_TEXT = "без текста, без надписей, без логотипов, без мультяшности"
@@ -188,8 +197,13 @@ def validate_image(data: bytes) -> Tuple[bool, str]:
         return False, f"однотонная картинка (разброс {deviation:.1f})"
     return True, ""
 
-MAX_PROMPT_CHARS = 400   # длиннее Kandinsky начинает терять детали
-MAX_BASE_CHARS = 200
+MAX_PROMPT_CHARS = 320   # длиннее Kandinsky теряет детали и путает сцены
+MAX_BASE_CHARS = 180
+# Если vision забраковал обе картинки, по умолчанию не публикуем дефектную.
+ALLOW_VISION_FALLBACK = (os.getenv("IMAGE_ALLOW_VISION_FALLBACK", "false") or "").strip().lower() in {
+    "1", "true", "yes", "y", "on",
+}
+IMAGE_ATTEMPTS = max(1, int(os.getenv("IMAGE_ATTEMPTS", "3")))
 
 def log_build_info() -> None:
     """Маркер сборки.
@@ -224,28 +238,31 @@ def build_prompt(base: str, category: str | None = None) -> str:
     сигналы тела — дом у зеркала. Так картинка хотя бы соответствует теме,
     а не показывает спортзал всегда.
     """
-    scene = (base or "").strip().rstrip(" .;,") or FALLBACK_PROMPT
-    scene = _trim_scene(scene, MAX_BASE_CHARS)
+    raw_scene = (base or "").strip().rstrip(" .;,")
+    if raw_scene:
+        scene = _trim_scene(raw_scene, MAX_BASE_CHARS)
+    elif category and category in CATEGORY_SCENES:
+        scene = random.choice(CATEGORY_SCENES[category])
+    else:
+        scene = FALLBACK_PROMPT
 
+    # Раньше сюда добавлялись ещё одна сцена по категории и случайная деталь
+    # («кисти рук и гриф» к еде), из-за чего в одном промте оказывались два
+    # разных места и противоречивые стили. Теперь берём только сцену модели
+    # и по одному недостающему модификатору.
     scene_parts: List[str] = []
-    if category and category in CATEGORY_SCENES:
-        scene_parts.append(random.choice(CATEGORY_SCENES[category]))
-        scene_parts.append(random.choice(DETAILS))
 
-    combo: Tuple[str, ...] = ()
-    for _ in range(8):
-        parts = [
-            random.choice(ANGLES),
-            random.choice(LIGHTS),
-            random.choice(PALETTES),
-            random.choice(FORMATS),
-        ]
-        combo = tuple(parts)
-        if combo not in _last_combos:
-            break
-    _last_combos.append(combo)
-    while len(_last_combos) > 3:
-        _last_combos.pop(0)
+    low = scene.lower()
+    extras: List[str] = []
+    if not any(word in low for word in ("свет", "тени", "освещ")):
+        extras.append(random.choice(LIGHTS))
+    if not any(word in low for word in ("кадр", "ракурс", "план", "вид ", "съёмк")):
+        angles = FOOD_ANGLES if category == "питание" else ANGLES
+        extras.append(random.choice(angles))
+    if not any(word in low for word in ("фото", "рендер", "съёмк", "плёнк")):
+        formats = FORMATS_FOOD if category == "питание" else FORMATS
+        extras.append(random.choice(formats))
+    combo = tuple(extras)
 
     prompt = ", ".join([scene, *scene_parts, *combo, NO_TEXT])
     if len(prompt) > MAX_PROMPT_CHARS:
@@ -261,9 +278,11 @@ VISION_PROMPT = (
     "Тема поста: {topic}\n\n"
     "Ответь строго JSON без пояснений: {{\"ok\": true, \"reason\": \"\"}} "
     "или {{\"ok\": false, \"reason\": \"коротко почему\"}}.\n"
-    "Плохо, если: искажённые лица, руки, пальцы или тело; нечитаемый или битый текст; "
-    "бессмысленные артефакты; пугающие или медицинские сцены; картинка не соответствует теме. "
-    "Если не уверен — считай, что ok: true."
+    "Плохо (ok: false), если есть хоть один из дефектов: неверное число пальцев, "
+    "сросшиеся или лишние пальцы, лишняя рука/нога, вывернутые кисти, искажённое лицо, "
+    "нечитаемый текст, бессмысленные артефакты, пугающая или медицинская сцена, "
+    "картинка не соответствует теме. Сомневаешься в анатомии — ставь ok: false. "
+    "Проверяй именно кисти рук и лицо, даже если они на заднем плане."
 )
 
 
@@ -379,9 +398,10 @@ async def fetch_image(prompt: str, settings, category: str | None = None,
         return None
     logger.info("Промт картинки: %s", text)
     fallback: Optional[bytes] = None
+    last_reason = ""
 
-    for attempt in (1, 2):
-        current = text if attempt == 1 else (text + ", чёткая композиция, без артефактов")[:MAX_PROMPT_CHARS]
+    for attempt in range(1, IMAGE_ATTEMPTS + 1):
+        current = text if attempt == 1 else build_prompt(prompt, category)
         try:
             data = await asyncio.to_thread(_generate_sync, current)
         except Exception as exc:  # noqa: BLE001 — сеть, API, формат ответа
@@ -401,13 +421,18 @@ async def fetch_image(prompt: str, settings, category: str | None = None,
 
         ok, reason = await check_image_semantics(data, topic)
         if not ok:
+            last_reason = reason
             logger.warning("Смысловая проверка не прошла: %s", reason)
             continue
 
+        logger.info("Смысловая проверка: OK")
         return data
 
-    if fallback is not None:
+    if fallback is not None and ALLOW_VISION_FALLBACK:
         logger.warning("Проверки не пропустили картинку, но публикую её как запасной вариант")
         return fallback
-    logger.error("Картинку получить не удалось — публикую без неё")
+    if fallback is not None:
+        logger.error("Картинка забракована проверкой (%s) — не публикую", last_reason[:200])
+    else:
+        logger.error("Картинку получить не удалось — публикую без неё")
     return None
