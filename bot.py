@@ -943,6 +943,10 @@ async def cmd_help(message: Message) -> None:
 @pay_router.callback_query(F.data == "sub:menu")
 async def cb_sub_menu(callback: CallbackQuery) -> None:
     status = await subs.get_status(callback.from_user.id)
+    try:
+        await coupons.ensure(callback.from_user.id)
+    except Exception:  # noqa: BLE001
+        logger.exception("Не удалось выдать купон в меню подписки")
     coupon = await coupons.active(callback.from_user.id)
     text, markup = _sub_screen(status, coupon)
     if callback.message:
@@ -1965,6 +1969,11 @@ def _sub_screen(status: "subs.Status", coupon: "coupons.Coupon | None" = None) -
 @pay_router.message(Command("sub"))
 async def cmd_sub(message: Message) -> None:
     status = await subs.get_status(message.from_user.id)
+    # Старые пользователи и владелец могли не получать купон на /start
+    try:
+        await coupons.ensure(message.from_user.id)
+    except Exception:  # noqa: BLE001
+        logger.exception("Не удалось выдать купон в /sub")
     coupon = await coupons.active(message.from_user.id)
     text, markup = _sub_screen(status, coupon)
     await message.answer(text, reply_markup=markup)
@@ -2003,6 +2012,10 @@ async def cb_sub_buy(callback: CallbackQuery) -> None:
         await callback.answer("Тариф недоступен", show_alert=True)
         return
 
+    try:
+        await coupons.ensure(callback.from_user.id)
+    except Exception:  # noqa: BLE001
+        logger.exception("Не удалось выдать купон перед счётом")
     coupon = await coupons.active(callback.from_user.id)
     discount = coupon.percent if coupon is not None and coupon.active else 0
     code = coupon.code if coupon is not None and coupon.active else ""
