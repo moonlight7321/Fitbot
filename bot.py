@@ -48,7 +48,10 @@ from aiogram.types import (
     ErrorEvent,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    LabeledPrice,
     Message,
+    PreCheckoutQuery,
+    SuccessfulPayment,
 )
 
 from ai_client import AIError, DeepSeekClient, check_length, clean_post, parse_sections
@@ -129,6 +132,11 @@ class MiniAppOnlyMiddleware(BaseMiddleware):
         # перехватывался бы этим фильтром до админского роутера.
         owner = getattr(event, "from_user", None)
         if owner and owner.id in ctx.settings.owner_ids:
+            return await handler(event, data)
+
+        # successful_payment приходит обычным сообщением — его нельзя
+        # заворачивать в «перейдите в приложение».
+        if isinstance(event, Message) and event.successful_payment is not None:
             return await handler(event, data)
 
         is_callback = isinstance(event, CallbackQuery) or hasattr(event, "data")
@@ -1897,7 +1905,6 @@ def _sub_screen(status: "subs.Status", coupon: "coupons.Coupon | None" = None) -
                 callback_data="sub:trial",
             )
         ])
-    # Ручная оплата переводом: доступна, если заданы реквизиты или QR
     if orders.PAYMENT_MODE == "card" and orders.CARD_NUMBER:
         manual = True
     else:
@@ -1911,7 +1918,27 @@ def _sub_screen(status: "subs.Status", coupon: "coupons.Coupon | None" = None) -
             f"действует до {coupon.expires_at:%d.%m}.",
         ])
 
-    if manual:
+    if orders.PAYMENT_MODE == "stars":
+        for plan in orders.PLANS:
+            discount = coupon.percent if coupon is not None and coupon.active else 0
+            stars = orders.final_stars(plan.stars, discount)
+            rows.append([
+                InlineKeyboardButton(
+                    text=f"{action} {plan.label} · {stars} ⭐",
+                    callback_data=f"sub:buy:{plan.id}",
+                )
+            ])
+        lines.extend([
+            "",
+            "<i>Оплата через Telegram Stars. Доступ включится автоматически "
+            "после оплаты.</i>",
+        ])
+        if status.active:
+            lines.extend([
+                "<i>Оплата заранее добавляет дни к текущей дате окончания, "
+                "ничего не сгорает.</i>",
+            ])
+    elif manual:
         for plan in orders.PLANS:
             price = plan.price
             if coupon is not None and coupon.active:
@@ -1928,8 +1955,7 @@ def _sub_screen(status: "subs.Status", coupon: "coupons.Coupon | None" = None) -
                 "<i>Оплата заранее добавляет дни к текущей дате окончания, "
                 "ничего не сгорает.</i>",
             ])
-
-    if not manual:
+    else:
         lines.extend(["", "<i>Оплата пока недоступна — реквизиты не заданы.</i>"])
 
     markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
@@ -1966,6 +1992,117 @@ async def cb_sub_trial(callback: CallbackQuery) -> None:
             await callback.message.edit_text(text, reply_markup=markup)
         except Exception:  # noqa: BLE001 — сообщение могло устареть
             logger.debug("Не удалось обновить экран подписки")
+
+
+@pay_router.callback_query(F.data.startswith("sub:buy:"))
+async def cb_sub_buy(callback: CallbackQuery) -> None:
+    """Выставляет счёт Telegram Stars на выбранный тариф."""
+    plan_id = (callback.data or "").split(":")[-1]
+    plan = next((item for item in orders.PLANS if item.id == plan_id), None)
+    if plan is None or plan.stars <= 0:
+        await callback.answer("Тариф недоступен", show_alert=True)
+        return
+
+    coupon = await coupons.active(callback.from_user.id)
+    discount = coupon.percent if coupon is not None and coupon.active else 0
+    code = coupon.code if coupon is not None and coupon.active else ""
+    stars = orders.final_stars(plan.stars, discount)
+    payload = f"stars:{callback.from_user.id}:{plan.id}:{discount}:{code}"
+    try:
+        await callback.bot.send_invoice(
+            chat_id=callback.from_user.id,
+            title=f"Подписка {plan.label}",
+            description=f"Доступ к плану тренировок, дневнику и прогрессу на {plan.days} дней.",
+            payload=payload,
+            provider_token="",
+            currency="XTR",
+            prices=[LabeledPrice(label=f"Подписка {plan.label}", amount=stars)],
+            start_parameter=f"sub-{plan.id}",
+        )
+        await callback.answer()
+    except Exception:  # noqa: BLE001
+        logger.exception("Не удалось выставить счёт Stars")
+        await callback.answer("Не удалось создать счёт, попробуйте позже", show_alert=True)
+
+
+def _invoice_parts(payload: str):
+    parts = (payload or "").split(":", 4)
+    if len(parts) != 5 or parts[0] != "stars":
+        return None
+    try:
+        return int(parts[1]), parts[2], int(parts[3]), parts[4]
+    except ValueError:
+        return None
+
+
+@pay_router.pre_checkout_query()
+async def pre_checkout_stars(query: PreCheckoutQuery) -> None:
+    parsed = _invoice_parts(query.invoice_payload or "")
+    plan = next((item for item in orders.PLANS if parsed and item.id == parsed[1]), None)
+    if (
+        parsed is None
+        or plan is None
+        or query.currency != "XTR"
+        or parsed[0] != query.from_user.id
+        or query.total_amount != orders.final_stars(plan.stars, parsed[2])
+    ):
+        await query.answer(
+            ok=False,
+            error_message="Счёт устарел. Откройте /sub и попробуйте снова.",
+        )
+        return
+    await query.answer(ok=True)
+
+
+@pay_router.message(F.successful_payment)
+async def on_stars_paid(message: Message) -> None:
+    payment: SuccessfulPayment = message.successful_payment
+    parsed = _invoice_parts(payment.invoice_payload or "")
+    plan = next((item for item in orders.PLANS if parsed and item.id == parsed[1]), None)
+    if parsed is None or plan is None or parsed[0] != message.from_user.id:
+        logger.error("Stars: непонятный платёж payload=%s", payment.invoice_payload)
+        await message.answer("Оплата получена, но не удалось определить тариф. Напишите в поддержку.")
+        return
+
+    try:
+        status = await subs.add_paid_days(
+            message.from_user.id, plan.days, payment.telegram_payment_charge_id,
+            payment.total_amount,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Stars: не удалось активировать подписку")
+        await message.answer("Оплата прошла, но доступ не активировался. Напишите в поддержку.")
+        return
+
+    if parsed[3]:
+        try:
+            await coupons.mark_used(message.from_user.id)
+        except Exception:  # noqa: BLE001
+            logger.exception("Не удалось погасить купон после оплаты")
+
+    until = status.paid_until.strftime("%d.%m.%Y") if status.paid_until else "—"
+    markup = None
+    if ctx.settings.webapp_url:
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="📱 Открыть приложение",
+                web_app=WebAppInfo(url=ctx.settings.webapp_url),
+            )
+        ]])
+    await message.answer(
+        f"✅ Оплата получена! Подписка активна до {until}.",
+        reply_markup=markup,
+    )
+    for owner_id in ctx.settings.owner_ids:
+        try:
+            await message.bot.send_message(
+                owner_id,
+                f"⭐ Оплата Stars: {payment.total_amount} ⭐\n"
+                f"Пользователь: {message.from_user.id}\n"
+                f"Тариф: {plan.label} ({plan.days} дн.)",
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("Не удалось уведомить владельца об оплате Stars")
 
 
 # ---------------------------------------------------------------------------
@@ -2115,6 +2252,9 @@ async def _daily_backup(bot: Bot) -> None:
 
 @pay_router.callback_query(F.data.startswith("order:new"))
 async def cb_order_new(callback: CallbackQuery) -> None:
+    if orders.PAYMENT_MODE == "stars":
+        await callback.answer("Оплата теперь через Telegram Stars — откройте /sub", show_alert=True)
+        return
     parts = (callback.data or "").split(":")
     plan = orders.get_plan(parts[2] if len(parts) > 2 else "1m")
     coupon = await coupons.active(callback.from_user.id)
@@ -2432,14 +2572,20 @@ async def main() -> None:
     )
 
     qr = orders.qr_file()
-    logger.info(
-        "Оплата переводом: режим=%s, ссылка=%s, QR=%s, тарифы=%s, TTL=%s мин",
-        orders.PAYMENT_MODE,
-        "задана" if orders.PAYMENT_LINK else "НЕ ЗАДАНА",
-        qr.name if qr else "файла нет",
-        ", ".join(f"{plan.label}: {plan.price:.0f} ₽" for plan in orders.PLANS),
-        orders.ORDER_TTL_MINUTES,
-    )
+    if orders.PAYMENT_MODE == "stars":
+        logger.info(
+            "Оплата: Telegram Stars (XTR), тарифы=%s",
+            ", ".join(f"{plan.label}: {plan.stars} ⭐" for plan in orders.PLANS),
+        )
+    else:
+        logger.info(
+            "Оплата переводом: режим=%s, ссылка=%s, QR=%s, тарифы=%s, TTL=%s мин",
+            orders.PAYMENT_MODE,
+            "задана" if orders.PAYMENT_LINK else "НЕ ЗАДАНА",
+            qr.name if qr else "файла нет",
+            ", ".join(f"{plan.label}: {plan.price:.0f} ₽" for plan in orders.PLANS),
+            orders.ORDER_TTL_MINUTES,
+        )
 
     scheduler = None
     if settings.autopost_enabled:

@@ -27,6 +27,10 @@ ORDER_TTL_MINUTES = int(os.getenv("ORDER_TTL_MINUTES", "60"))
 PRICE_RUB = float(os.getenv("SUBSCRIPTION_PRICE_RUB", "349").replace(",", "."))
 PRICE_3M_RUB = float(os.getenv("SUBSCRIPTION_PRICE_3M", "899").replace(",", "."))
 PRICE_1Y_RUB = float(os.getenv("SUBSCRIPTION_PRICE_1Y", "2990").replace(",", "."))
+# Telegram Stars (XTR): 250 звёзд ≈ 349 ₽, дальше пропорционально
+PRICE_STARS = int(os.getenv("SUBSCRIPTION_PRICE_STARS", "250"))
+PRICE_3M_STARS = int(os.getenv("SUBSCRIPTION_PRICE_3M_STARS", "650"))
+PRICE_1Y_STARS = int(os.getenv("SUBSCRIPTION_PRICE_1Y_STARS", "2150"))
 
 
 @dataclass(frozen=True)
@@ -35,12 +39,13 @@ class Plan:
     days: int
     price: float
     label: str
+    stars: int = 0
 
 
 PLANS = (
-    Plan("1m", 30, PRICE_RUB, "1 месяц"),
-    Plan("3m", 90, PRICE_3M_RUB, "3 месяца"),
-    Plan("1y", 365, PRICE_1Y_RUB, "1 год"),
+    Plan("1m", 30, PRICE_RUB, "1 месяц", PRICE_STARS),
+    Plan("3m", 90, PRICE_3M_RUB, "3 месяца", PRICE_3M_STARS),
+    Plan("1y", 365, PRICE_1Y_RUB, "1 год", PRICE_1Y_STARS),
 )
 
 
@@ -50,13 +55,19 @@ def final_price(price: float, discount: int = 0) -> float:
     return float(-(-(price * (100 - percent)) // 100))
 
 
+def final_stars(stars: int, discount: int = 0) -> int:
+    """Цена в звёздах со скидкой, округление вверх до целой звезды."""
+    percent = max(0, min(90, discount))
+    return max(1, -(-(stars * (100 - percent)) // 100))
+
+
 def get_plan(plan_id: str) -> Plan:
     for plan in PLANS:
         if plan.id == plan_id:
             return plan
     return PLANS[0]
 
-PAYMENT_MODE = (os.getenv("PAYMENT_MODE", "qr") or "qr").strip().lower()
+PAYMENT_MODE = (os.getenv("PAYMENT_MODE", "stars") or "stars").strip().lower()
 PAYMENT_LINK = os.getenv("PAYMENT_LINK", "").strip()
 PAYMENT_QR_PATH = Path(os.getenv("PAYMENT_QR_PATH", "payment_qr.png"))
 CARD_NUMBER = os.getenv("CARD_NUMBER", "").strip()
