@@ -1936,6 +1936,9 @@ def _sub_screen(status: "subs.Status", coupon: "coupons.Coupon | None" = None) -
             "",
             "<i>Оплата через Telegram Stars. Доступ включится автоматически "
             "после оплаты.</i>",
+            "<i>Если Telegram пишет «provider account invalid» — сначала "
+            "пополните звёзды в «Настройки → Мои звёзды» или через @PremiumBot, "
+            "затем откройте счёт снова.</i>",
         ])
         if status.active:
             lines.extend([
