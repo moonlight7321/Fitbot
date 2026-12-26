@@ -96,7 +96,7 @@ function toast(text) {
   el.textContent = text;
   el.classList.remove("hidden");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.add("hidden"), 2200);
+  toast._t = setTimeout(() => el.classList.add("hidden"), 4000);
 }
 
 function esc(value) {
