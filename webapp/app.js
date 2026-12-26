@@ -23,7 +23,9 @@ window.addEventListener("error", event => {
 });
 
 window.addEventListener("unhandledrejection", event => {
-  reportError(String(event.reason), "promise", 0);
+  const reason = event.reason || {};
+  const detail = reason.stack || reason.message || String(event.reason || "");
+  reportError(detail, "promise", 0);
 });
 
 let altScrollY = null;  // куда вернуть экран после закрытия блока замен
@@ -54,7 +56,23 @@ async function api(path, options = {}) {
   if (key && _inflight.has(key)) return _inflight.get(key);
 
   const request = (async () => {
-    const response = await fetch(path, { headers: headers(), ...options });
+    const raw = () => fetch(path, { headers: headers(), ...options });
+    let response;
+    try {
+      response = await raw();
+    } catch (firstError) {
+      const isGet = !options.method || options.method === "GET";
+      if (isGet) {
+        await new Promise(resolve => setTimeout(resolve, 700));
+        try {
+          response = await raw();
+        } catch (secondError) {
+          throw new Error("Нет соединения с сервером. Проверьте интернет и попробуйте снова.");
+        }
+      } else {
+        throw new Error("Нет соединения с сервером. Проверьте интернет и попробуйте снова.");
+      }
+    }
     if (!response.ok) {
     let message = "HTTP " + response.status;
     try {
@@ -103,8 +121,12 @@ async function loadOverview() {
 }
 
 async function loadExercises() {
-  if (!state.exercises) state.exercises = await api("/api/exercises");
-  render();
+  try {
+    if (!state.exercises) state.exercises = await api("/api/exercises");
+    render();
+  } catch (e) {
+    toast(e.message || "Не удалось загрузить упражнения");
+  }
 }
 
 function optionsHtml(map, current) {

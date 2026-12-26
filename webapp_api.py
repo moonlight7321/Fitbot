@@ -582,6 +582,13 @@ async def api_error(request: web.Request) -> web.Response:
     _ERROR_SEEN[user_id] = now
 
     data = await request.json()
+    logger.warning(
+        "JS-ошибка мини-аппа user=%s: %s (%s) UA=%s",
+        user_id,
+        str(data.get("message", ""))[:300],
+        str(data.get("source", ""))[:80],
+        str(data.get("ua", ""))[:120],
+    )
     text = (
         "⚠️ Ошибка в мини-аппе\n"
         f"Пользователь: {user_id}\n"
