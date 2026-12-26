@@ -136,6 +136,13 @@ def _stats_text_sync() -> str:
     conn = _open()
     try:
         total = _count(conn, "SELECT COUNT(*) FROM bot_users")
+        # Старые профили и подписки появились до запуска аналитики — учитываем их,
+        # иначе «всего в боте» показывает 0 при реальных пользователях.
+        total = max(
+            total,
+            _count(conn, "SELECT COUNT(DISTINCT user_id) FROM profiles"),
+            _count(conn, "SELECT COUNT(DISTINCT user_id) FROM subscriptions"),
+        )
         bot_users = _count(conn, "SELECT COUNT(*) FROM bot_users b WHERE EXISTS (SELECT 1 FROM daily_activity d WHERE d.user_id=b.user_id AND d.bot_visits > 0)")
         new_today = _count(conn, "SELECT COUNT(*) FROM bot_users WHERE substr(first_seen,1,10)=?", (today,))
         new_week = _count(conn, "SELECT COUNT(*) FROM bot_users WHERE substr(first_seen,1,10)>=?", (week_ago,))
