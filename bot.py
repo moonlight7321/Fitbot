@@ -60,6 +60,7 @@ from image_gen import fetch_image, log_build_info
 from apscheduler.triggers.cron import CronTrigger
 
 from scheduler import create_scheduler, describe_schedule
+import analytics
 import backup
 import calories
 import diary
@@ -131,6 +132,13 @@ class MiniAppOnlyMiddleware(BaseMiddleware):
         # Владелец проходит дальше: иначе его текст для /topic или FSM
         # перехватывался бы этим фильтром до админского роутера.
         owner = getattr(event, "from_user", None)
+        if owner:
+            try:
+                await analytics.touch_bot(
+                    owner.id, owner.username or "", owner.first_name or ""
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("Не удалось записать статистику бота")
         if owner and owner.id in ctx.settings.owner_ids:
             return await handler(event, data)
 
@@ -870,8 +878,9 @@ BTN_HELP = "ℹ️ Помощь"
 BTN_POST = "📝 Новый пост"
 BTN_TOPIC = "✍️ Пост на тему"
 BTN_BACKUP = "💾 Бэкап"
+BTN_STATS = "📊 Статистика"
 
-MENU_TEXTS = {BTN_SUB, BTN_EX, BTN_PLAN, BTN_CAL, BTN_DIARY, BTN_APP, BTN_HELP, BTN_POST, BTN_TOPIC, BTN_BACKUP}
+MENU_TEXTS = {BTN_SUB, BTN_EX, BTN_PLAN, BTN_CAL, BTN_DIARY, BTN_APP, BTN_HELP, BTN_POST, BTN_TOPIC, BTN_BACKUP, BTN_STATS}
 
 
 def _public_menu() -> ReplyKeyboardMarkup:
@@ -892,8 +901,9 @@ def _owner_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=BTN_POST), KeyboardButton(text=BTN_TOPIC)],
-            [KeyboardButton(text=BTN_BACKUP), KeyboardButton(text=BTN_APP)],
-            [KeyboardButton(text=BTN_SUB), KeyboardButton(text=BTN_HELP)],
+            [KeyboardButton(text=BTN_BACKUP), KeyboardButton(text=BTN_STATS)],
+            [KeyboardButton(text=BTN_APP), KeyboardButton(text=BTN_SUB)],
+            [KeyboardButton(text=BTN_HELP)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -1052,6 +1062,18 @@ async def btn_topic(message: Message) -> None:
 @router.message(F.text == BTN_BACKUP)
 async def btn_backup(message: Message) -> None:
     await cmd_backup(message)
+
+
+@router.message(Command("stats"))
+@router.message(F.text == BTN_STATS)
+async def cmd_stats(message: Message) -> None:
+    try:
+        text = await analytics.stats_text()
+    except Exception:  # noqa: BLE001
+        logger.exception("Не удалось собрать статистику")
+        await message.answer("Не удалось собрать статистику, подробности в логах.")
+        return
+    await message.answer(text)
 
 
 async def _safe_edit(message: Message, text: str) -> None:
@@ -2466,6 +2488,7 @@ async def _set_commands(bot: Bot) -> None:
         BotCommand(command="post", description="Пост на очередную тему"),
         BotCommand(command="topic", description="Пост на заданную тему"),
         BotCommand(command="backup", description="Бэкап базы"),
+        BotCommand(command="stats", description="Статистика пользователей"),
         BotCommand(command="newtopics", description="Найти новые темы в интернете"),
     ]
     try:

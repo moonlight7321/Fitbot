@@ -29,6 +29,7 @@ import nutrition
 import planner
 import profiles
 import progress
+import analytics
 import subscriptions as subs
 from config import Settings
 
@@ -189,6 +190,11 @@ async def _has_access(request: web.Request, user_id: int) -> bool:
 async def api_overview(request: web.Request) -> web.Response:
     user_id = _user_id(request)
     assert user_id is not None
+    try:
+        tg_user = request.get("tg_user") or {}
+        await analytics.touch_app(user_id, tg_user.get("username", ""), tg_user.get("first_name", ""))
+    except Exception:  # noqa: BLE001
+        logger.debug("Не удалось записать открытие мини-аппа")
 
     try:
         period = int(request.query.get("period", "30"))
